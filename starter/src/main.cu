@@ -22,7 +22,7 @@ dim3 blockDim, gridDim;
 
 namespace {
 struct Args {
-    std::string pack, set = "dev", out = "out", precision = "fp32", conv = "direct";
+    std::string pack, set = "dev", out = "out", precision = "fp32", conv = "im2col";
     int batch = 32, iters = 1, warmup = 0;
     bool dump = false, print_graph = false;
 };
