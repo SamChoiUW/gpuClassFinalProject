@@ -55,7 +55,8 @@ Epi parse_epi(const std::string& e) {
 ConvMode parse_conv_mode(const std::string& s) {
     if (s == "direct") return ConvMode::Direct;
     if (s == "im2col") return ConvMode::Im2col;
-    throw std::runtime_error("unknown --conv mode: " + s + " (direct | im2col)");
+    if (s == "igemm_t2") return ConvMode::IgemmT2;
+    throw std::runtime_error("unknown --conv mode: " + s + " (direct | im2col | igemm_t2)");
 }
 
 // ------------------------------------------------------------------------------------------------ construction
@@ -178,6 +179,7 @@ void Engine<T>::forward_batch(int b0, int Bc) {
                 switch (mode_) {
                     case ConvMode::Direct: launch_conv_direct<T>(p, in, w, bias, skip, out); break;
                     case ConvMode::Im2col: launch_conv_im2col<T>(p, in, w, bias, skip, out, d_scratch_); break;
+                    case ConvMode::IgemmT2: launch_conv_igemm_t2<T>(p, in, w, bias, skip, out); break;
                 }
                 break;
             }
@@ -207,7 +209,7 @@ void Engine<T>::run(int warmup, int iters, TimingResult& tr) {
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     tr.device = prop.name;
     tr.precision = precision_;
-    tr.conv_mode = (mode_ == ConvMode::Direct) ? "direct" : "im2col";
+    tr.conv_mode = mode_ == ConvMode::Direct ? "direct" : mode_ == ConvMode::Im2col ? "im2col" : "igemm_t2";
     tr.images = n_images_;
     tr.batch = batch_;
     tr.iters = iters;
