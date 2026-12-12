@@ -19,7 +19,6 @@ struct Op {
     size_t w_offset = 0, w_count = 0, b_offset = 0, b_count = 0;
     std::string epilogue;        // none | relu | add_relu
     std::string skip;            // tensor added before the ReLU (add_relu), else empty
-    std::string torch_name;
     // normalize
     float mean[3] = {0, 0, 0}, std[3] = {1, 1, 1};
     // topk

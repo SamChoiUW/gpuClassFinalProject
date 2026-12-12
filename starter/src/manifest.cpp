@@ -89,7 +89,6 @@ Manifest load_manifest(const std::string& path) {
                 op.b_offset = o.at("b_offset"); op.b_count = o.at("b_count");
                 op.epilogue = o.at("epilogue").get<std::string>();
                 if (!o.at("skip").is_null()) op.skip = o.at("skip").get<std::string>();
-                op.torch_name = o.value("torch_name", "");
                 if (op.epilogue != "none" && op.epilogue != "relu" && op.epilogue != "add_relu")
                     throw std::runtime_error(op.name + ": bad epilogue " + op.epilogue);
                 if ((op.epilogue == "add_relu") != !op.skip.empty())
@@ -109,7 +108,6 @@ Manifest load_manifest(const std::string& path) {
                 op.cin = o.at("cin"); op.cout = o.at("cout");
                 op.w_offset = o.at("w_offset"); op.w_count = o.at("w_count");
                 op.b_offset = o.at("b_offset"); op.b_count = o.at("b_count");
-                op.torch_name = o.value("torch_name", "");
                 break;
             case OpType::TopK:
                 op.topk = o.at("k");
