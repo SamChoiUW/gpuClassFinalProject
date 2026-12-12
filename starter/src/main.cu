@@ -1,7 +1,7 @@
 // main.cu - command line of the ResNet-18 inference engine.
 //
 //   engine --pack DIR --set {val|dev|debug} --out OUTDIR [--batch B] [--precision fp32|fp16]
-//          [--conv direct|im2col|igemm_t2] [--iters N] [--warmup W] [--dump] [--print-graph]
+//          [--conv direct|im2col|igemm_t2|igemm_t3] [--iters N] [--warmup W] [--dump] [--print-graph]
 //
 // Writes OUTDIR/logits.bin (N x 1000 float32), OUTDIR/top5.bin (N x 5 int32) and OUTDIR/timing.json.
 // With --dump also writes OUTDIR/dump/<tensor>.bin for every manifest tensor (the set must fit in one batch).
@@ -13,6 +13,7 @@
 
 #include "cuda_compat.h"
 #include "executor.h"
+#include "kernels.h"
 #include "manifest.h"
 
 #ifdef CPU_EMULATION
@@ -22,7 +23,7 @@ dim3 blockDim, gridDim;
 
 namespace {
 struct Args {
-    std::string pack, set = "dev", out = "out", precision = "fp32", conv = "igemm_t2";
+    std::string pack, set = "dev", out = "out", precision = "fp32", conv = "igemm_t3";
     int batch = 32, iters = 1, warmup = 0;
     bool dump = false, print_graph = false;
 };
@@ -30,7 +31,7 @@ struct Args {
 void usage() {
     std::fprintf(stderr,
                  "usage: engine --pack DIR --set {val|dev|debug} --out OUTDIR [--batch B] [--precision fp32|fp16]\n"
-                 "              [--conv direct|im2col|igemm_t2] [--iters N] [--warmup W] [--dump] [--print-graph]\n");
+                 "              [--conv direct|im2col|igemm_t2|igemm_t3] [--iters N] [--warmup W] [--dump] [--print-graph]\n");
 }
 
 Args parse(int argc, char** argv) {
@@ -47,6 +48,7 @@ Args parse(int argc, char** argv) {
         else if (k == "--batch") a.batch = std::stoi(need("--batch"));
         else if (k == "--precision") a.precision = need("--precision");
         else if (k == "--conv") a.conv = need("--conv");
+        else if (k == "--t3cfg") set_t3_config(std::atoi(need("--t3cfg").c_str()));
         else if (k == "--iters") a.iters = std::stoi(need("--iters"));
         else if (k == "--warmup") a.warmup = std::stoi(need("--warmup"));
         else if (k == "--dump") a.dump = true;

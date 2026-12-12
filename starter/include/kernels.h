@@ -43,6 +43,9 @@ template <typename T> void launch_normalize(const uint8_t* in, T* out, int B, in
 template <typename T> void launch_conv_direct(const ConvParams& p, const T* in, const T* w, const T* bias, const T* skip, T* out);
 template <typename T> void launch_conv_im2col(const ConvParams& p, const T* in, const T* w, const T* bias, const T* skip, T* out, T* scratchA);
 template <typename T> void launch_conv_igemm_t2(const ConvParams& p, const T* in, const T* w, const T* bias, const T* skip, T* out);
+template <typename T> void launch_conv_igemm_t3(const ConvParams& p, const T* in, const T* w, const T* bias, const T* skip, T* out);
+// T3 tile shape: -1 = chosen per layer (default), 0 = 64x64/4x4, 1 = 128x64/8x4, 2 = 128x128/8x8 (for sweeps)
+void set_t3_config(int cfg);
 template <typename T> void launch_maxpool(const PoolParams& p, const T* in, T* out);
 template <typename T> void launch_avgpool(int B, int HW, int C, const T* in, T* out);
 // the fc layer writes fp32 logits in every build (the category rule: logits stay fp32); top-k reads them

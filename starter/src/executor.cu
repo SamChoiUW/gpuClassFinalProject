@@ -56,7 +56,8 @@ ConvMode parse_conv_mode(const std::string& s) {
     if (s == "direct") return ConvMode::Direct;
     if (s == "im2col") return ConvMode::Im2col;
     if (s == "igemm_t2") return ConvMode::IgemmT2;
-    throw std::runtime_error("unknown --conv mode: " + s + " (direct | im2col | igemm_t2)");
+    if (s == "igemm_t3") return ConvMode::IgemmT3;
+    throw std::runtime_error("unknown --conv mode: " + s + " (direct | im2col | igemm_t2 | igemm_t3)");
 }
 
 // ------------------------------------------------------------------------------------------------ construction
@@ -180,6 +181,7 @@ void Engine<T>::forward_batch(int b0, int Bc) {
                     case ConvMode::Direct: launch_conv_direct<T>(p, in, w, bias, skip, out); break;
                     case ConvMode::Im2col: launch_conv_im2col<T>(p, in, w, bias, skip, out, d_scratch_); break;
                     case ConvMode::IgemmT2: launch_conv_igemm_t2<T>(p, in, w, bias, skip, out); break;
+                    case ConvMode::IgemmT3: launch_conv_igemm_t3<T>(p, in, w, bias, skip, out); break;
                 }
                 break;
             }
@@ -209,7 +211,7 @@ void Engine<T>::run(int warmup, int iters, TimingResult& tr) {
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     tr.device = prop.name;
     tr.precision = precision_;
-    tr.conv_mode = mode_ == ConvMode::Direct ? "direct" : mode_ == ConvMode::Im2col ? "im2col" : "igemm_t2";
+    tr.conv_mode = mode_ == ConvMode::Direct ? "direct" : mode_ == ConvMode::Im2col ? "im2col" : mode_ == ConvMode::IgemmT2 ? "igemm_t2" : "igemm_t3";
     tr.images = n_images_;
     tr.batch = batch_;
     tr.iters = iters;
