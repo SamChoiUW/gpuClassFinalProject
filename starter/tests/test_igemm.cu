@@ -2,7 +2,7 @@
 // submit.py only packages CMakeLists.txt, src/, include/ and third_party/, so this folder is never submitted).
 //
 // Build (x64 Native Tools prompt, from the folder that contains starter\):
-//   nvcc -O3 -std=c++17 -arch=sm_75 -I starter\include starter\tests\test_igemm.cu starter\src\kernels\conv_igemm.cu -o test_igemm.exe
+//   nvcc -O3 -std=c++17 -arch=sm_75 -I starter\include starter\tests\test_igemm.cu starter\src\kernels\conv_igemm.cu starter\src\kernels\conv_igemm_t3.cu -o test_igemm.exe
 //
 // Exact mode (default): integer inputs in {-2..2}, zero tolerance (Lecture 9 "Testing and Verification").
 //   Every ResNet-18 conv shape at its real spatial size, plus tail shapes; the per-tap gather (C % 32 == 0) and
@@ -59,9 +59,15 @@ const Shape kTailShapes[] = {
     {"tail: 7x7 s2 3->64 on 23x23",  23,   3,   64, 7, 2, 3, Epi::Relu,    0},
 };
 
-const char* kTiles[] = {"T2"};
+const char* kTiles[] = {"T2", "T3"};
 
-bool tile_legal(const Shape&, const char*) { return true; }   // the T2 kernel takes any shape
+// Launch the kernel a tile name stands for (T2: conv_igemm.cu, T3: conv_igemm_t3.cu).
+void launch_named(const char* t, const ConvParams& p, const float* in, const float* w, const float* b, const float* sk, float* out) {
+    if (std::strcmp(t, "T3") == 0) launch_conv_igemm_t3<float>(p, in, w, b, sk, out);
+    else launch_conv_igemm_t2<float>(p, in, w, b, sk, out);
+}
+
+bool tile_legal(const Shape&, const char*) { return true; }   // the T2 and T3 kernels take any shape
 
 ConvParams make_params(const Shape& s, int B) {
     ConvParams p{};
@@ -127,7 +133,7 @@ int run_exact(int B) {
                 if (!tile_legal(s, t)) continue;
                 CUDA_CHECK(cudaMemset(dout.p, 0xFF, (nout + 1) * 4));   // NaN pattern: unwritten outputs fail
                 const float* skp = p.epi == Epi::AddRelu ? dsk.p + mis : nullptr;
-                launch_conv_igemm_t2<float>(p, din.p + mis, dw.p + mis, db.p + mis, skp, dout.p + mis);
+                launch_named(t, p, din.p + mis, dw.p + mis, db.p + mis, skp, dout.p + mis);
                 CUDA_CHECK(cudaDeviceSynchronize());
                 CUDA_CHECK(cudaMemcpy(got.data(), dout.p + mis, nout * 4, cudaMemcpyDeviceToHost));
                 size_t bad = 0, first = 0;
@@ -135,9 +141,9 @@ int run_exact(int B) {
                     if (!(got[i] == ref[i])) { if (!bad) first = i; ++bad; }
                 ++runs;
                 fails += bad != 0;
-                const bool vec = !mis && p.C % 32 == 0;
-                std::printf("%-32s M=%-7lld tile %-2s %-6s %s", s.name, (long long)p.B * p.OH * p.OW, t,
-                            vec ? "per-tap" : "per-elem", bad ? "FAIL" : "PASS");
+                const bool vec = !mis && (std::strcmp(t, "T3") == 0 ? p.C % 4 == 0 : p.C % 32 == 0);   // T3: 128-bit loads need C % 4 and aligned pointers
+                std::printf("%-32s M=%-7lld tile %-2s %-8s %s", s.name, (long long)p.B * p.OH * p.OW, t,
+                            vec ? "vectorised" : "scalar", bad ? "FAIL" : "PASS");
                 if (bad) std::printf("  (%zu wrong; first at %zu: got %g, want %g)", bad, first, got[first], ref[first]);
                 std::printf("\n");
             }
@@ -157,7 +163,7 @@ int run_timing(int B, int iters) {
     std::printf("%-26s %8s %4s %5s |", "shape", "M", "N", "K");
     for (const char* t : kTiles) std::printf(" %13s", t);
     std::printf("\n");
-    double total_auto = 0, total_best = 0;
+    double total_auto = 0, total_best = 0, total_t[2] = {0, 0};
     for (const Shape& s : kShapes) {
         const ConvParams p = make_params(s, B);
         const long long M = (long long)p.B * p.OH * p.OW;
@@ -174,12 +180,13 @@ int run_timing(int B, int iters) {
         double best = 1e30, autot = 0;
         const char* bestname = "";
         const std::string autoname = "T2";
+        int ti = 0;
         for (const char* t : kTiles) {
             if (!tile_legal(s, t)) { std::printf(" %13s", "-"); continue; }
             const float* skp = p.epi == Epi::AddRelu ? dsk.p : nullptr;
-            for (int i = 0; i < 3; ++i) launch_conv_igemm_t2<float>(p, din.p, dw.p, db.p, skp, dout.p);   // warm-up
+            for (int i = 0; i < 3; ++i) launch_named(t, p, din.p, dw.p, db.p, skp, dout.p);   // warm-up
             CUDA_CHECK(cudaEventRecord(e0));
-            for (int i = 0; i < iters; ++i) launch_conv_igemm_t2<float>(p, din.p, dw.p, db.p, skp, dout.p);
+            for (int i = 0; i < iters; ++i) launch_named(t, p, din.p, dw.p, db.p, skp, dout.p);
             CUDA_CHECK(cudaEventRecord(e1));
             CUDA_CHECK(cudaEventSynchronize(e1));
             float ms = 0;
@@ -188,13 +195,15 @@ int run_timing(int B, int iters) {
             std::printf(" %6.3f/%6.0f", ms, flop / (ms * 1e6));
             if (ms < best) { best = ms; bestname = t; }
             if (autoname == t) autot = ms;
+            total_t[ti++] += ms * s.count;
         }
         std::printf("\n");
         (void)bestname;
         total_auto += autot * s.count;
         total_best += best * s.count;
     }
-    std::printf("\nall 20 convs (counted with multiplicity): %.3f ms\n", total_auto);
+    std::printf("\nall 20 convs (counted with multiplicity): T2 %.3f ms, T3 %.3f ms\n", total_t[0], total_t[1]);
+    (void)total_auto;
     (void)total_best;
     cudaEventDestroy(e0);
     cudaEventDestroy(e1);

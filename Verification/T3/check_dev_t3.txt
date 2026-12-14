@@ -1,0 +1,14 @@
+Tesla T4 | fp32 | conv=igemm_t3 | set=dev (500 images) | batch 64 | 1 warm-up + 3 timed | median 787.72 ms | 634.7 images/s
+wrote out\dev_t3/logits.bin, out\dev_t3/top5.bin, out\dev_t3/timing.json
+running: starter\build\Release\engine.exe --pack C:\resnet18\resnet18_pack --set dev --out out\dev_t3 --precision fp32 --iters 3 --warmup 1 --conv igemm_t3 --batch 64
+
+end-to-end check on set 'dev' (500 images)
+  top-1 agreement with reference logits : 100.00%   (gate >= 99.5%)  PASS
+  logit error vs reference               : max 3.052e-05, mean 1.721e-06  finite: PASS
+  top-1 error vs labels                  : 19.20%  (reference 19.20%, gate within 0.5 pp)  PASS
+  top-5 error vs labels                  : 3.20%  (reference 3.20%)  PASS
+  top5.bin consistent with own logits    : 100.00% of rows  PASS
+  timing.json                            : 634.7 images/s, median 787.72 ms, batch 64, fp32, Tesla T4
+  RESULT: PASS
+
+OVERALL: PASS

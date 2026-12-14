@@ -1,0 +1,6 @@
+Tesla T4 | fp32 | conv=igemm_t3 | set=dev (500 images) | batch 32 | 1 warm-up + 3 timed | median 769.24 ms | 650.0 images/s
+wrote out\m\sweep_b32/logits.bin, out\m\sweep_b32/top5.bin, out\m\sweep_b32/timing.json
+Tesla T4 | fp32 | conv=igemm_t3 | set=dev (500 images) | batch 64 | 1 warm-up + 3 timed | median 788.83 ms | 633.8 images/s
+wrote out\m\sweep_b64/logits.bin, out\m\sweep_b64/top5.bin, out\m\sweep_b64/timing.json
+Tesla T4 | fp32 | conv=igemm_t3 | set=dev (500 images) | batch 128 | 1 warm-up + 3 timed | median 789.58 ms | 633.2 images/s
+wrote out\m\sweep_b128/logits.bin, out\m\sweep_b128/top5.bin, out\m\sweep_b128/timing.json

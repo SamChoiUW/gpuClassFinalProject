@@ -1,0 +1,43 @@
+Tesla T4 | fp32 | conv=igemm_t3 | set=debug (8 images) | batch 8 | 0 warm-up + 1 timed | median 56.39 ms | 141.9 images/s
+wrote out\debug_t3/logits.bin, out\debug_t3/top5.bin, out\debug_t3/timing.json, dump/*.bin
+running: starter\build\Release\engine.exe --pack C:\resnet18\resnet18_pack --set debug --out out\debug_t3 --precision fp32 --iters 1 --warmup 0 --conv igemm_t3 --dump --batch 8
+
+per-layer check on the debug set (8 images), tolerance max|err|/max|ref| <= 0.001
+  tensor       status     max|err|    max|ref|    rel err
+  input        PASS      4.768e-07   2.640e+00   1.81e-07
+  stem         PASS      1.311e-06   4.682e+00   2.80e-07
+  pool0        PASS      1.311e-06   4.682e+00   2.80e-07
+  l1b0_h       PASS      1.013e-06   2.150e+00   4.71e-07
+  l1b0_out     PASS      2.384e-06   5.063e+00   4.71e-07
+  l1b1_h       PASS      1.907e-06   2.977e+00   6.41e-07
+  l1b1_out     PASS      7.987e-06   6.572e+00   1.22e-06
+  l2b0_h       PASS      4.008e-06   2.920e+00   1.37e-06
+  l2b0_ds      PASS      2.593e-06   3.557e+00   7.29e-07
+  l2b0_out     PASS      4.143e-06   5.072e+00   8.17e-07
+  l2b1_h       PASS      2.921e-06   3.017e+00   9.68e-07
+  l2b1_out     PASS      5.245e-06   6.186e+00   8.48e-07
+  l3b0_h       PASS      2.604e-06   3.041e+00   8.56e-07
+  l3b0_ds      PASS      1.565e-06   1.464e+00   1.07e-06
+  l3b0_out     PASS      4.649e-06   4.326e+00   1.07e-06
+  l3b1_h       PASS      4.530e-06   2.424e+00   1.87e-06
+  l3b1_out     PASS      6.676e-06   3.647e+00   1.83e-06
+  l4b0_h       PASS      2.638e-06   1.867e+00   1.41e-06
+  l4b0_ds      PASS      4.470e-06   2.901e+00   1.54e-06
+  l4b0_out     PASS      5.245e-06   4.178e+00   1.26e-06
+  l4b1_h       PASS      2.861e-06   2.006e+00   1.43e-06
+  l4b1_out     PASS      2.670e-05   2.169e+01   1.23e-06
+  feat         PASS      5.245e-06   9.133e+00   5.74e-07
+  logits       PASS      1.240e-05   1.644e+01   7.54e-07
+  top5         PASS    exact rows 1.000  top-1 match 1.000
+  RESULT: PASS
+
+end-to-end check on set 'debug' (8 images)
+  top-1 agreement with reference logits : 100.00%   (gate >= 99.5%)  PASS
+  logit error vs reference               : max 1.144e-05, mean 1.908e-06  finite: PASS
+  top-1 error vs labels                  : 12.50%  (reference 12.50%, gate within 0.5 pp)  PASS
+  top-5 error vs labels                  : 12.50%  (reference 12.50%)  PASS
+  top5.bin consistent with own logits    : 100.00% of rows  PASS
+  timing.json                            : 141.9 images/s, median 56.39 ms, batch 8, fp32, Tesla T4
+  RESULT: PASS
+
+OVERALL: PASS
