@@ -1,7 +1,11 @@
 // main.cu - command line of the ResNet-18 inference engine.
 //
 //   engine --pack DIR --set {val|dev|debug} --out OUTDIR [--batch B] [--precision fp32|fp16]
-//          [--conv direct|im2col|igemm_t2|igemm_t3] [--iters N] [--warmup W] [--dump] [--print-graph]
+//          [--conv direct|im2col|igemm_t2|igemm_t3|igemm_t4] [--iters N] [--warmup W] [--dump] [--print-graph]
+//          [--starter-ops]     the starter's normalize, max pool, fc and top-k instead of ops_fast.cu
+//          [--no-fold-stem]    igemm_t4: run normalize as its own pass
+//          [--profile-ops N]   also writes OUTDIR/layers.json: ms per op, median of N extra passes
+// Without --conv the precision picks the kernel: fp16 runs igemm_t4 (tensor cores), fp32 runs igemm_t3.
 //
 // Writes OUTDIR/logits.bin (N x 1000 float32), OUTDIR/top5.bin (N x 5 int32) and OUTDIR/timing.json.
 // With --dump also writes OUTDIR/dump/<tensor>.bin for every manifest tensor (the set must fit in one batch).
@@ -23,15 +27,17 @@ dim3 blockDim, gridDim;
 
 namespace {
 struct Args {
-    std::string pack, set = "dev", out = "out", precision = "fp32", conv = "igemm_t3";
+    std::string pack, set = "dev", out = "out", precision = "fp32", conv;
     int batch = 32, iters = 1, warmup = 0;
+    int profile_ops = 0;
+    EngineOptions opt;
     bool dump = false, print_graph = false;
 };
 
 void usage() {
     std::fprintf(stderr,
                  "usage: engine --pack DIR --set {val|dev|debug} --out OUTDIR [--batch B] [--precision fp32|fp16]\n"
-                 "              [--conv direct|im2col|igemm_t2|igemm_t3] [--iters N] [--warmup W] [--dump] [--print-graph]\n");
+                 "              [--conv direct|im2col|igemm_t2|igemm_t3|igemm_t4] [--profile-ops N] [--iters N] [--warmup W] [--dump] [--print-graph]\n");
 }
 
 Args parse(int argc, char** argv) {
@@ -49,20 +55,25 @@ Args parse(int argc, char** argv) {
         else if (k == "--precision") a.precision = need("--precision");
         else if (k == "--conv") a.conv = need("--conv");
         else if (k == "--t3cfg") set_t3_config(std::atoi(need("--t3cfg").c_str()));
+        else if (k == "--t4cfg") set_t4_config(std::atoi(need("--t4cfg").c_str()));
+        else if (k == "--starter-ops") a.opt.fast_ops = false;
+        else if (k == "--no-fold-stem") a.opt.fold_stem = false;
+        else if (k == "--profile-ops") a.profile_ops = std::stoi(need("--profile-ops"));
         else if (k == "--iters") a.iters = std::stoi(need("--iters"));
         else if (k == "--warmup") a.warmup = std::stoi(need("--warmup"));
-        else if (k == "--dump") a.dump = true;
+        else if (k == "--dump") a.dump = a.opt.keep_input = true;
         else if (k == "--print-graph") a.print_graph = true;
         else if (k == "-h" || k == "--help") { usage(); std::exit(0); }
         else { std::fprintf(stderr, "unknown argument %s\n", k.c_str()); usage(); std::exit(2); }
     }
     if (a.pack.empty()) { usage(); std::exit(2); }
+    if (a.conv.empty()) a.conv = a.precision == "fp16" ? "igemm_t4" : "igemm_t3";
     return a;
 }
 
 template <typename T>
 int run_engine(const Manifest& m, const Args& a) {
-    Engine<T> eng(m, a.pack, a.batch, parse_conv_mode(a.conv));
+    Engine<T> eng(m, a.pack, a.batch, parse_conv_mode(a.conv), a.opt);
     eng.load_images(a.set);
     if (a.dump && eng.image_count() > a.batch) {
         std::fprintf(stderr, "--dump needs the whole set in one batch; set --batch %d or larger\n", eng.image_count());
@@ -72,6 +83,7 @@ int run_engine(const Manifest& m, const Args& a) {
     eng.run(a.warmup, a.iters, tr);
     std::filesystem::create_directories(a.out);
     eng.write_outputs(a.out, tr);
+    if (a.profile_ops > 0) eng.profile_ops(a.out, a.profile_ops);
     if (a.dump) {
         std::filesystem::create_directories(a.out + "/dump");
         eng.dump(a.out + "/dump");

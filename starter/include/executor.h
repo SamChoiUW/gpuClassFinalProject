@@ -9,8 +9,15 @@
 #include "cuda_compat.h"
 #include "manifest.h"
 
-enum class ConvMode { Direct, Im2col, IgemmT2, IgemmT3 };
+enum class ConvMode { Direct, Im2col, IgemmT2, IgemmT3, IgemmT4 };
 ConvMode parse_conv_mode(const std::string& s);
+
+// Choices that do not change the graph.
+struct EngineOptions {
+    bool fast_ops = true;        // ops_fast.cu kernels; false = the starter's normalize, max pool, fc and top-k
+    bool fold_stem = true;       // igemm_t4 only: the stem reads the uint8 image, normalize is folded into its weights
+    bool keep_input = false;     // still compute the normalized image when the stem does not need it (for --dump)
+};
 
 struct TimingResult {
     std::vector<float> iter_ms;          // one entry per timed iteration (all batches)
@@ -24,7 +31,7 @@ struct TimingResult {
 template <typename T>
 class Engine {
 public:
-    Engine(const Manifest& m, const std::string& pack_dir, int batch, ConvMode mode);
+    Engine(const Manifest& m, const std::string& pack_dir, int batch, ConvMode mode, EngineOptions opt = {});
     ~Engine();
     Engine(const Engine&) = delete;
     Engine& operator=(const Engine&) = delete;
@@ -33,6 +40,8 @@ public:
     void load_images(const std::string& set_name);
     // warm-up + timed iterations; each iteration runs the whole set through the network (compute only)
     void run(int warmup, int iters, TimingResult& tr);
+    // one extra pass with an event pair around every op; OUTDIR/layers.json: op name -> ms summed over all batches
+    void profile_ops(const std::string& outdir, int passes);
     // logits.bin (fp32), top5.bin (int32), timing.json
     void write_outputs(const std::string& outdir, const TimingResult& tr) const;
     // dump/<tensor>.bin for every manifest tensor except image_u8 (requires the set to fit in one batch)
@@ -57,7 +66,14 @@ private:
     ConvMode mode_;
     std::string precision_;
 
+    EngineOptions opt_;
+    const Op* folded_norm_ = nullptr;  // the normalize op when it is folded into folded_stem_
+    const Op* folded_stem_ = nullptr;
+    int stem_center_[3] = {0, 0, 0};
+    float stem_pad_[3] = {0, 0, 0};
+
     T* d_weights_ = nullptr;
+    float* d_weights32_ = nullptr;    // fp32 copy: biases (fp16 engine) and the fc layer, whose weights are stored [k][class]
     uint8_t* d_images_ = nullptr;     // whole image set, uint8 NHWC
     int n_images_ = 0;
     size_t img_bytes_ = 0;
@@ -68,7 +84,9 @@ private:
     T* tensor_ptr(const std::string& name, int b0) const;    // pointer for a batch starting at image b0 (storage type T)
     float* logits_ptr(int b0) const;                         // fp32 logits, full-set buffer
     int* top5_ptr(int b0) const;
+    std::vector<cudaEvent_t>* op_events_ = nullptr;   // profile_ops only: one event recorded after every op
     void forward_batch(int b0, int Bc);
+    void fold_normalize(float* w32);                           // rewrites the stem's fp32 filter, sets the members above
     void upload_weights();
     void alloc_tensors();
 };

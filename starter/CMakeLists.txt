@@ -5,7 +5,7 @@ cmake_minimum_required(VERSION 3.18)
 #
 #   GPU build (default):      cmake -B build -DCMAKE_BUILD_TYPE=Release [-DCMAKE_CUDA_ARCHITECTURES=75]
 #                             cmake --build build -j
-#   Add the fp16 engine:      -DENABLE_FP16=ON          (Tier 4; instantiates every kernel for half)
+#   Without the fp16 engine:  -DENABLE_FP16=OFF         (fp16 is Tier 4; ON by default so a default build can run it)
 #   No-GPU test build:        -DCPU_EMULATION=ON        (compiles the .cu files as plain C++; very slow;
 #                                                        for exercising the toolchain, checker and grader)
 # The leaderboard builds with the default options for sm_75 only. Add -DCMAKE_CUDA_ARCHITECTURES="75;89" to
@@ -14,7 +14,7 @@ cmake_minimum_required(VERSION 3.18)
 # CUDA 13.x targets compute capability 7.5 and newer; CUDA 12.x also builds for 5.0-7.0.
 # ---------------------------------------------------------------------------------------------------------
 option(CPU_EMULATION "Build the CUDA sources as C++ and run kernels serially on the CPU (no GPU needed)" OFF)
-option(ENABLE_FP16   "Instantiate the half-precision engine and kernels (Tier 4)" OFF)
+option(ENABLE_FP16   "Instantiate the half-precision engine and kernels (Tier 4)" ON)
 
 if(CPU_EMULATION)
   project(resnet18_engine LANGUAGES CXX)

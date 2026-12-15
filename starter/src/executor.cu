@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <type_traits>
 
 #include "kernels.h"
 #include "nlohmann/json.hpp"
@@ -57,13 +58,14 @@ ConvMode parse_conv_mode(const std::string& s) {
     if (s == "im2col") return ConvMode::Im2col;
     if (s == "igemm_t2") return ConvMode::IgemmT2;
     if (s == "igemm_t3") return ConvMode::IgemmT3;
-    throw std::runtime_error("unknown --conv mode: " + s + " (direct | im2col | igemm_t2 | igemm_t3)");
+    if (s == "igemm_t4") return ConvMode::IgemmT4;
+    throw std::runtime_error("unknown --conv mode: " + s + " (direct | im2col | igemm_t2 | igemm_t3 | igemm_t4)");
 }
 
 // ------------------------------------------------------------------------------------------------ construction
 template <typename T>
-Engine<T>::Engine(const Manifest& m, const std::string& pack_dir, int batch, ConvMode mode)
-    : m_(m), pack_dir_(pack_dir), batch_(batch), mode_(mode), precision_(precision_name<T>()) {
+Engine<T>::Engine(const Manifest& m, const std::string& pack_dir, int batch, ConvMode mode, EngineOptions opt)
+    : m_(m), pack_dir_(pack_dir), batch_(batch), mode_(mode), precision_(precision_name<T>()), opt_(opt) {
     if (batch_ < 1) throw std::runtime_error("batch must be >= 1");
     img_bytes_ = (size_t)m_.image_shape[0] * m_.image_shape[1] * m_.image_shape[2];
     upload_weights();
@@ -74,6 +76,7 @@ template <typename T>
 Engine<T>::~Engine() {
     for (auto& b : bufs_) if (b.d && b.name != "image_u8") cudaFree(b.d);
     if (d_weights_) cudaFree(d_weights_);
+    if (d_weights32_) cudaFree(d_weights32_);
     if (d_images_) cudaFree(d_images_);
     if (d_scratch_) cudaFree(d_scratch_);
 }
@@ -84,8 +87,58 @@ void Engine<T>::upload_weights() {
     std::vector<char> blob = read_file(join(pack_dir_, file));
     if (blob.size() != m_.weight_elems * sizeof(T))
         throw std::runtime_error("weights file size does not match manifest.weights.elements");
+    std::vector<char> blob32 = precision_ == "fp32" ? blob : read_file(join(pack_dir_, m_.weights_fp32));
+    if (blob32.size() != m_.weight_elems * sizeof(float)) throw std::runtime_error("fp32 weights file size does not match the manifest");
+    float* w32 = reinterpret_cast<float*>(blob32.data());
+    if constexpr (!std::is_same<T, float>::value) {
+        T* w16 = reinterpret_cast<T*>(blob.data());
+        if (mode_ == ConvMode::IgemmT4 && opt_.fold_stem) fold_normalize(w32);
+        if (folded_stem_) {
+            const Op& op = *folded_stem_;
+            const size_t kdim = op.w_count / op.cout;
+            for (int n = 0; n < op.cout; ++n) {
+                double s = 0;                                  // the constant part: what a normalized 0 contributes
+                for (size_t i = 0; i < kdim; ++i) {
+                    T& w = w16[op.w_offset + n * kdim + i];
+                    w = from_f32<T>(w32[op.w_offset + n * kdim + i]);
+                    s += (double)to_f32(w) * stem_pad_[i % 3];
+                }
+                w32[op.b_offset + n] = (float)(w32[op.b_offset + n] - s);
+            }
+        }
+    }
     CUDA_CHECK(cudaMalloc(&d_weights_, blob.size()));
     CUDA_CHECK(cudaMemcpy(d_weights_, blob.data(), blob.size(), cudaMemcpyHostToDevice));
+    for (const auto& op : m_.ops) {                            // fc weights: [class][k] -> [k][class]
+        if (op.type != OpType::FC) continue;
+        std::vector<float> src(w32 + op.w_offset, w32 + op.w_offset + op.w_count);
+        for (int n = 0; n < op.cout; ++n)
+            for (int k = 0; k < op.cin; ++k) w32[op.w_offset + (size_t)k * op.cout + n] = src[(size_t)n * op.cin + k];
+    }
+    CUDA_CHECK(cudaMalloc(&d_weights32_, blob32.size()));
+    CUDA_CHECK(cudaMemcpy(d_weights32_, w32, blob32.size(), cudaMemcpyHostToDevice));
+}
+
+// The stem sees x = (u/255 - mean) / std. Write a byte as a = (u - center) / 64, which is exact in fp16 for an integer
+// center near 255 mean. Then x = (a - pad) * 64 / (255 std) with pad = (255 mean - center) / 64, so the stem can use
+// weights W * 64 / (255 std) and bias - sum(weights * pad), with padding pixels (x = 0) entering as a = pad.
+template <typename T>
+void Engine<T>::fold_normalize(float* w32) {
+    for (size_t i = 0; i + 1 < m_.ops.size(); ++i) {
+        const Op &norm = m_.ops[i], &conv = m_.ops[i + 1];
+        if (norm.type != OpType::Normalize || conv.type != OpType::Conv || conv.in != norm.out) continue;
+        ConvParams p{batch_, conv.in_hw[0], conv.in_hw[1], conv.cin, conv.out_hw[0], conv.out_hw[1], conv.cout, conv.k, conv.stride, conv.pad,
+                     parse_epi(conv.epilogue)};
+        if (!stem_t4_supports(p)) continue;
+        for (int c = 0; c < 3; ++c) {
+            stem_center_[c] = (int)std::lround(255.0 * norm.mean[c]);
+            stem_pad_[c] = to_f32(from_f32<T>((float)((255.0 * norm.mean[c] - stem_center_[c]) / 64.0)));
+        }
+        for (size_t e = 0; e < conv.w_count; ++e) w32[conv.w_offset + e] *= 64.f / (255.f * norm.std[e % 3]);
+        folded_norm_ = &norm;
+        folded_stem_ = &conv;
+        return;
+    }
 }
 
 template <typename T>
@@ -164,9 +217,11 @@ void Engine<T>::forward_batch(int b0, int Bc) {
     for (const auto& op : m_.ops) {
         switch (op.type) {
             case OpType::Normalize: {
+                if (&op == folded_norm_ && !opt_.keep_input) break;
                 NormParams np;
                 for (int i = 0; i < 3; ++i) { np.mean[i] = op.mean[i]; np.std[i] = op.std[i]; }
-                launch_normalize<T>(img, tensor_ptr(op.out, b0), Bc, m_.image_shape[0], m_.image_shape[1], m_.image_shape[2], np);
+                if (opt_.fast_ops) launch_normalize_fast<T>(img, tensor_ptr(op.out, b0), Bc, m_.image_shape[0], m_.image_shape[1], m_.image_shape[2], np);
+                else launch_normalize<T>(img, tensor_ptr(op.out, b0), Bc, m_.image_shape[0], m_.image_shape[1], m_.image_shape[2], np);
                 break;
             }
             case OpType::Conv: {
@@ -177,29 +232,50 @@ void Engine<T>::forward_batch(int b0, int Bc) {
                 const T* skip = op.skip.empty() ? nullptr : tensor_ptr(op.skip, b0);
                 T* out = tensor_ptr(op.out, b0);
                 const T* in = tensor_ptr(op.in, b0);
+                if constexpr (!std::is_same<T, float>::value) {
+                    if (&op == folded_stem_) {
+                        launch_stem_t4(p, img, w, d_weights32_ + op.b_offset, stem_center_, stem_pad_, out);
+                        break;
+                    }
+                }
                 switch (mode_) {
                     case ConvMode::Direct: launch_conv_direct<T>(p, in, w, bias, skip, out); break;
                     case ConvMode::Im2col: launch_conv_im2col<T>(p, in, w, bias, skip, out, d_scratch_); break;
                     case ConvMode::IgemmT2: launch_conv_igemm_t2<T>(p, in, w, bias, skip, out); break;
                     case ConvMode::IgemmT3: launch_conv_igemm_t3<T>(p, in, w, bias, skip, out); break;
+                    case ConvMode::IgemmT4: 
+                        // tensor cores take fp16 operands; the fp32 engine runs Tier 3
+                        if constexpr (std::is_same<T, float>::value) launch_conv_igemm_t3<T>(p, in, w, bias, skip, out);
+                        else launch_conv_igemm_t4(p, in, w, d_weights32_ + op.b_offset, bias, skip, out);
+                        break;
                 }
                 break;
             }
             case OpType::MaxPool: {
                 PoolParams p{Bc, op.in_hw[0], op.in_hw[1], op.c, op.out_hw[0], op.out_hw[1], op.k, op.stride, op.pad};
-                launch_maxpool<T>(p, tensor_ptr(op.in, b0), tensor_ptr(op.out, b0));
+                if (opt_.fast_ops) launch_maxpool_fast<T>(p, tensor_ptr(op.in, b0), tensor_ptr(op.out, b0));
+                else launch_maxpool<T>(p, tensor_ptr(op.in, b0), tensor_ptr(op.out, b0));
                 break;
             }
             case OpType::AvgPool:
                 launch_avgpool<T>(Bc, op.in_hw[0] * op.in_hw[1], op.c, tensor_ptr(op.in, b0), tensor_ptr(op.out, b0));
                 break;
             case OpType::FC:
+                if (opt_.fast_ops && launch_fc_fast<T>(Bc, op.cin, op.cout, tensor_ptr(op.in, b0), d_weights32_ + op.w_offset,
+                                                       d_weights32_ + op.b_offset, logits_ptr(b0))) break;
                 launch_fc<T>(Bc, op.cin, op.cout, tensor_ptr(op.in, b0), d_weights_ + op.w_offset, d_weights_ + op.b_offset,
                              logits_ptr(b0));
                 break;
             case OpType::TopK:
-                launch_topk(Bc, m_.num_classes, op.topk, logits_ptr(b0), top5_ptr(b0));
+                if (opt_.fast_ops) launch_topk_fast(Bc, m_.num_classes, op.topk, logits_ptr(b0), top5_ptr(b0));
+                else launch_topk(Bc, m_.num_classes, op.topk, logits_ptr(b0), top5_ptr(b0));
                 break;
+        }
+        if (op_events_) {
+            cudaEvent_t e;
+            CUDA_CHECK(cudaEventCreate(&e));
+            CUDA_CHECK(cudaEventRecord(e));
+            op_events_->push_back(e);
         }
     }
 }
@@ -211,7 +287,7 @@ void Engine<T>::run(int warmup, int iters, TimingResult& tr) {
     CUDA_CHECK(cudaGetDeviceProperties(&prop, 0));
     tr.device = prop.name;
     tr.precision = precision_;
-    tr.conv_mode = mode_ == ConvMode::Direct ? "direct" : mode_ == ConvMode::Im2col ? "im2col" : mode_ == ConvMode::IgemmT2 ? "igemm_t2" : "igemm_t3";
+    tr.conv_mode = mode_ == ConvMode::Direct ? "direct" : mode_ == ConvMode::Im2col ? "im2col" : mode_ == ConvMode::IgemmT2 ? "igemm_t2" : mode_ == ConvMode::IgemmT3 ? "igemm_t3" : "igemm_t4";
     tr.images = n_images_;
     tr.batch = batch_;
     tr.iters = iters;
@@ -238,6 +314,39 @@ void Engine<T>::run(int warmup, int iters, TimingResult& tr) {
     std::sort(sorted.begin(), sorted.end());
     tr.median_ms = sorted.empty() ? 0.f : sorted[sorted.size() / 2];
     tr.images_per_s = tr.median_ms > 0 ? n_images_ / (tr.median_ms / 1000.0) : 0.0;
+}
+
+template <typename T>
+void Engine<T>::profile_ops(const std::string& outdir, int passes) {
+    std::vector<std::vector<float>> per_pass(m_.ops.size());              // op -> ms of each pass
+    for (int pass = 0; pass < passes; ++pass) {
+        std::vector<cudaEvent_t> ev(1);
+        CUDA_CHECK(cudaEventCreate(&ev[0]));
+        CUDA_CHECK(cudaEventRecord(ev[0]));
+        op_events_ = &ev;
+        for (int b0 = 0; b0 < n_images_; b0 += batch_) forward_batch(b0, std::min(batch_, n_images_ - b0));
+        op_events_ = nullptr;
+        CUDA_CHECK(cudaDeviceSynchronize());
+        std::vector<float> sum(m_.ops.size(), 0.f);
+        for (size_t i = 0; i + 1 < ev.size(); ++i) {
+            float ms = 0.f;
+            CUDA_CHECK(cudaEventElapsedTime(&ms, ev[i], ev[i + 1]));
+            sum[i % m_.ops.size()] += ms;
+        }
+        for (auto e : ev) cudaEventDestroy(e);
+        for (size_t i = 0; i < sum.size(); ++i) per_pass[i].push_back(sum[i]);
+    }
+    nlohmann::ordered_json j;
+    j["conv_mode"] = mode_ == ConvMode::IgemmT4 ? "igemm_t4" : mode_ == ConvMode::IgemmT3 ? "igemm_t3" : mode_ == ConvMode::IgemmT2 ? "igemm_t2" : mode_ == ConvMode::Im2col ? "im2col" : "direct";
+    j["precision"] = precision_;
+    j["images"] = n_images_;
+    j["batch"] = batch_;
+    for (size_t i = 0; i < m_.ops.size(); ++i) {
+        std::sort(per_pass[i].begin(), per_pass[i].end());
+        j["ms"][m_.ops[i].name] = per_pass[i][per_pass[i].size() / 2];
+    }
+    std::ofstream f(join(outdir, "layers.json"));
+    f << j.dump(1) << "\n";
 }
 
 // ------------------------------------------------------------------------------------------------ outputs

@@ -46,11 +46,26 @@ template <typename T> void launch_conv_igemm_t2(const ConvParams& p, const T* in
 template <typename T> void launch_conv_igemm_t3(const ConvParams& p, const T* in, const T* w, const T* bias, const T* skip, T* out);
 // T3 tile shape: -1 = chosen per layer (default), 0 = 64x64/4x4, 1 = 128x64/8x4, 2 = 128x128/8x8 (for sweeps)
 void set_t3_config(int cfg);
+// Tier 4: fp16 tensor cores, fp32 sums and bias. bias16 is only used by the Tier 3 fallback for unusual shapes.
+void launch_conv_igemm_t4(const ConvParams& p, const half* in, const half* w, const float* bias, const half* bias16, const half* skip, half* out);
+// Tier 4 stem: reads the uint8 image (4-byte aligned) and includes the normalize step. A byte u of channel c enters as
+// (u - center[c]) / 64, a padding pixel as pad[c]; w and bias must be prepared for that (fold_normalize, executor.cu).
+bool stem_t4_supports(const ConvParams& p);
+void launch_stem_t4(const ConvParams& p, const uint8_t* img, const half* w, const float* bias, const int center[3], const float pad[3], half* out);
+// T4 tile shape for sweeps: -1 = default, 0..3 as listed in conv_igemm_t4.cu
+void set_t4_config(int cfg);
 template <typename T> void launch_maxpool(const PoolParams& p, const T* in, T* out);
 template <typename T> void launch_avgpool(int B, int HW, int C, const T* in, T* out);
 // the fc layer writes fp32 logits in every build (the category rule: logits stay fp32); top-k reads them
 template <typename T> void launch_fc(int B, int K, int N, const T* in, const T* W, const T* bias, float* out);
 void launch_topk(int B, int N, int k, const float* logits, int* out);
+
+// faster versions of the ops around the convolutions (ops_fast.cu); the first two and top-k fall back to the starter
+// kernels for shapes they do not cover, launch_fc_fast returns false. Wt is the fp32 fc weight stored [k][class].
+template <typename T> void launch_normalize_fast(const uint8_t* in, T* out, int B, int H, int W, int C, NormParams np);
+template <typename T> void launch_maxpool_fast(const PoolParams& p, const T* in, T* out);
+template <typename T> bool launch_fc_fast(int B, int K, int N, const T* in, const float* Wt, const float* bias, float* out);
+void launch_topk_fast(int B, int N, int k, const float* logits, int* out);
 
 // scratch size (elements) that launch_conv_im2col needs for a given conv shape
 inline size_t im2col_scratch_elems(const ConvParams& p) {
