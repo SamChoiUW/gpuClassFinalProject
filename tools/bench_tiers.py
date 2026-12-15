@@ -84,7 +84,7 @@ def main():
     def engine(tag, args, set_="dev", batch=64, exe=None, iters=None, warmup=None):
         out = os.path.join(a.out, tag)
         cmd = [exe or a.engine, "--pack", a.pack, "--set", set_, "--out", out, "--batch", str(batch),
-               "--iters", str(iters or a.iters), "--warmup", str(a.warmup if warmup is None else warmup)] + args
+               "--iters", str(iters or (max(a.iters, 40) if "igemm_t4" in args and set_ == "dev" else a.iters)), "--warmup", str(a.warmup if warmup is None else warmup)] + args
         with Clock() as c:
             r = subprocess.run(cmd, capture_output=True, text=True)
         if r.returncode:
@@ -144,13 +144,22 @@ def main():
         engine("ops_" + name, args + ["--profile-ops", "5"])
         R["ops"][name] = json.load(open(os.path.join(a.out, "ops_" + name, "layers.json")))["ms"]
 
+    def save():
+        json.dump(R, open(os.path.join(a.out, "results.json"), "w"), indent=1)
+        write_md(R, os.path.join(a.out, "results.md"))
+
+    save()                                                     # before ncu, which may be missing
     if a.ncu:
         ops = list(R["ops"]["T4"])
         ncu = "ncu.bat" if os.name == "nt" else "ncu"
         for name, args, skip in (("T3", T3 + old, []), ("T4", T4, ["normalize"])):
             cmd = [ncu, "--metrics", ",".join(NCU.values()), "--csv", "--print-units", "base", "-c", str(len(ops) - len(skip)), a.engine, "--pack", a.pack,
                    "--set", "dev", "--out", os.path.join(a.out, "ncu_" + name), "--batch", "64", "--iters", "1"] + args
-            r = subprocess.run(cmd, capture_output=True, text=True)
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True)
+            except OSError:
+                print("ncu is not on the PATH; skipped")
+                break
             open(os.path.join(a.out, f"ncu_{name}.csv"), "w").write(r.stdout + r.stderr)
             start = r.stdout.find('"ID"')
             if start < 0:
@@ -173,8 +182,7 @@ def main():
                     e["ms"] /= 1e6                             # ns
                 R["ncu"][name].append(e)
 
-    json.dump(R, open(os.path.join(a.out, "results.json"), "w"), indent=1)
-    write_md(R, os.path.join(a.out, "results.md"))
+    save()
     print("wrote", os.path.join(a.out, "results.md"))
 
 

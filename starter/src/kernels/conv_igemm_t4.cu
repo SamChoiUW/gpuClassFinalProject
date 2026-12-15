@@ -22,7 +22,8 @@
 // Shared-memory layouts; one slot = 16 bytes = 8 consecutive channels of one pixel or filter tap:
 //   As[G][pixels + 1]   consecutive output pixels read consecutive slots, so the 8 rows of each 8x8 matrix
 //                       cover 128 contiguous bytes: no bank conflicts. With stride 2 the even input columns
-//                       are stored before the odd ones, which keeps that property. Last slot = zeros.
+//                       are stored before the odd ones, which keeps that property. Last slot = zeros;
+//                       lanes at the image border read it instead, and those few reads can conflict.
 //   Ws[G][taps][BN]     consecutive output channels are consecutive slots: no bank conflicts.
 //
 // Bias values stay fp32: they are added to fp32 sums, so rounding them would only cost accuracy.
@@ -144,7 +145,8 @@ __global__ void __launch_bounds__(kBM * WN) conv_igemm_t4_kernel(ConvParams p, c
     }
     const unsigned w_addr = smem_addr(&Ws[0][0][0]) + (warp_n + lane) * 16;
 
-    // ---- load plan: which slots this thread fills. Channel groups are the fastest index, then pixels / taps ----
+    // ---- load plan: which slots this thread fills. Channel groups are the fastest index, then pixels
+    // or output channels, so neighbouring threads also store to neighbouring slots (no bank conflicts) ----
     long long a_off[kALoads];                                         // element offset at channel 0, or -1
 #pragma unroll
     for (int i = 0; i < kALoads; ++i) {
@@ -169,8 +171,8 @@ __global__ void __launch_bounds__(kBM * WN) conv_igemm_t4_kernel(ConvParams p, c
             if (a_off[i] >= 0) ra[i] = *reinterpret_cast<const uint4*>(in + a_off[i] + c0);
 #pragma unroll
         for (int i = 0; i < kWLoads; ++i) {
-            const int item = i * kThreads + t, g = item % G, tap = (item / G) % kTaps, n = item / (G * kTaps);
-            if (n < BN) rw[i] = *reinterpret_cast<const uint4*>(w + (tile_n0 + n) * Kdim + tap * p.C + c0 + g * 8);
+            const int item = i * kThreads + t, g = item % G, n = (item / G) % BN, tap = item / (G * BN);
+            if (tap < kTaps) rw[i] = *reinterpret_cast<const uint4*>(w + (tile_n0 + n) * Kdim + tap * p.C + c0 + g * 8);
         }
     };
     auto store = [&]() {
@@ -184,8 +186,8 @@ __global__ void __launch_bounds__(kBM * WN) conv_igemm_t4_kernel(ConvParams p, c
         }
 #pragma unroll
         for (int i = 0; i < kWLoads; ++i) {
-            const int item = i * kThreads + t, g = item % G, tap = (item / G) % kTaps, n = item / (G * kTaps);
-            if (n < BN) Ws[g][tap][n] = rw[i];
+            const int item = i * kThreads + t, g = item % G, n = (item / G) % BN, tap = item / (G * BN);
+            if (tap < kTaps) Ws[g][tap][n] = rw[i];
         }
     };
 
@@ -241,7 +243,7 @@ __global__ void __launch_bounds__(kBM) conv_stem_t4_kernel(ConvParams p, const u
 
 #pragma unroll
     for (int i = 0; i < kWLoads; ++i) {
-        const int item = i * kBM + t, grp = item % kGroups, kh = (item / kGroups) % kTapRows, n = item / (kGroups * kTapRows);
+        const int item = i * kBM + t, n = item % kWarpN, grp = (item / kWarpN) % kGroups, kh = item / (kWarpN * kGroups);
         const half* src = w + (tile_n0 + n) * (kRow * kTapRows) + kh * kRow + grp * 8;
         half v[8];
 #pragma unroll
