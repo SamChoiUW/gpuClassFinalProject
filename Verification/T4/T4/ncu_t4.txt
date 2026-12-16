@@ -1,0 +1,35 @@
+==PROF== Connected to process 4508 (D:\PhotonUser\gpuClassFinalProject\starter\build\Release\engine.exe)
+==PROF== Profiling "conv_stem_t4_kernel": 0%....50%....100% - 1 pass
+==PROF== Profiling "conv_igemm_t4_kernel": 0%....50%....100% - 1 pass
+==PROF== Profiling "conv_igemm_t4_kernel": 0%....50%....100% - 1 pass
+==PROF== Disconnected from process 4508
+Tesla T4 | fp16 | conv=igemm_t4 | set=debug (8 images) | batch 32 | 0 warm-up + 1 timed | median 744.85 ms | 10.7 images/s
+wrote out\ncu/logits.bin, out\ncu/top5.bin, out\ncu/timing.json
+[4508] engine.exe@127.0.0.1
+  <unnamed>::conv_stem_t4_kernel(ConvParams, const unsigned char *, const __half *, const float *, int3, float3, __half *) (448, 1, 1)x(224, 1, 1), Context 1, Stream 7, Device 0, CC 7.5
+    Section: Command line profiler metrics
+    -------------------------------------------------------------- ----------- ------------
+    Metric Name                                                    Metric Unit Metric Value
+    -------------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                                  us       191.68
+    sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active           %        18.83
+    -------------------------------------------------------------- ----------- ------------
+
+  void <unnamed>::conv_igemm_t4_kernel<3, 1, 1, 1>(ConvParams, const __half *, const __half *, const float *, const __half *, __half *) (112, 1, 1)x(224, 1, 1), Context 1, Stream 7, Device 0, CC 7.5
+    Section: Command line profiler metrics
+    -------------------------------------------------------------- ----------- ------------
+    Metric Name                                                    Metric Unit Metric Value
+    -------------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                                  us        73.89
+    sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active           %        43.27
+    -------------------------------------------------------------- ----------- ------------
+
+  void <unnamed>::conv_igemm_t4_kernel<3, 1, 1, 1>(ConvParams, const __half *, const __half *, const float *, const __half *, __half *) (112, 1, 1)x(224, 1, 1), Context 1, Stream 7, Device 0, CC 7.5
+    Section: Command line profiler metrics
+    -------------------------------------------------------------- ----------- ------------
+    Metric Name                                                    Metric Unit Metric Value
+    -------------------------------------------------------------- ----------- ------------
+    gpu__time_duration.sum                                                  us       109.22
+    sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_active           %        28.72
+    -------------------------------------------------------------- ----------- ------------
+
